@@ -154,8 +154,14 @@ const pdfBookFields = metadata => metadata?.format === "pdf"
 // the name is kept so existing libraries need no migration.
 export async function importPublication({ file, fileHash, metadata, coverBlob }) {
   const db = await openDatabase();
-  const existingFile = await get("publicationFiles", fileHash);
-  if (existingFile) return { duplicate: true, book: await get("books", existingFile.bookId) };
+  const owner = await fileOwner(fileHash);
+  if (owner) return { duplicate: true, book: owner };
+  // A book restored from a backup, or whose app copy was deleted, is waiting for
+  // exactly this file: reconnect it instead of adding an empty twin.
+  const waiting = (await getBooks()).find(item => item.activeFileHash === fileHash || item.lastFileHash === fileHash);
+  if (waiting) {
+    return { reconnected: true, book: await reconnectPublication({ bookId: waiting.id, file, fileHash, metadata, coverBlob }) };
+  }
 
   const timestamp = now();
   const book = {
@@ -176,7 +182,8 @@ export async function importPublication({ file, fileHash, metadata, coverBlob })
 
   const transaction = db.transaction(["books", "publicationFiles"], "readwrite");
   transaction.objectStore("books").add(book);
-  transaction.objectStore("publicationFiles").add({
+  // put, not add: a copy left behind by a book that no longer exists is replaced.
+  transaction.objectStore("publicationFiles").put({
     fileHash,
     bookId: book.id,
     epubBlob: file,
@@ -188,12 +195,21 @@ export async function importPublication({ file, fileHash, metadata, coverBlob })
   return { duplicate: false, book };
 }
 
+// The library book a stored file belongs to. A copy whose book was removed (for
+// example by "Replace all" in an older version) belongs to nobody.
+async function fileOwner(fileHash) {
+  const record = await get("publicationFiles", fileHash);
+  if (!record) return null;
+  const book = await get("books", record.bookId);
+  return book && !book.deletedAt ? book : null;
+}
+
 export async function reconnectPublication({ bookId, file, fileHash, metadata, coverBlob }) {
   const db = await openDatabase();
   const book = await get("books", bookId);
   if (!book || book.deletedAt) throw new Error("Book record not found.");
-  const existing = await get("publicationFiles", fileHash);
-  if (existing && existing.bookId !== bookId) throw new Error("This file is already connected to another library record.");
+  const owner = await fileOwner(fileHash);
+  if (owner && owner.id !== bookId) throw new Error("This file is already connected to another library record.");
   const timestamp = now();
   const transaction = db.transaction(["books", "publicationFiles"], "readwrite");
   transaction.objectStore("publicationFiles").put({
@@ -344,7 +360,7 @@ export async function deleteBookCopy(bookId) {
   const transaction = db.transaction(["books", "publicationFiles"], "readwrite");
   deletePublicationCopies(transaction, bookId);
   transaction.objectStore("books").put({
-    ...book, activeFileHash: null, updatedAt: now(), revision: (book.revision || 0) + 1
+    ...book, activeFileHash: null, lastFileHash: book.activeFileHash || book.lastFileHash || null, updatedAt: now(), revision: (book.revision || 0) + 1
   });
   await transactionDone(transaction);
 }

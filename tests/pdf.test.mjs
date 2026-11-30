@@ -7,7 +7,7 @@ import {
   normalizePdfView, parseLocator, pickPdfTitle, positionForFraction, positionLocator,
   progressionFor, quoteForRange, rangeLocator, resolvePageInput, segmentsForRange
 } from "../assets/js/pdf-core.js";
-import { validateBackup } from "../assets/js/backup.js";
+import { revives, validateBackup } from "../assets/js/backup.js";
 import { normalizeReaderPreferences } from "../assets/js/db.js";
 import { artifactToJournalRecord } from "../assets/js/journal-record.js";
 
@@ -173,4 +173,18 @@ test("PDF.js ships with the app, is cached for offline use and is allowed by the
   assert.match(html, /script-src 'self' 'wasm-unsafe-eval';/);
   assert.match(html, /accept="\.epub,\.pdf,application\/epub\+zip,application\/pdf"/);
   assert.doesNotMatch(engine, /https?:\/\//);
+});
+
+test("a restore revives the records of a deleted book, not single deletions", () => {
+  const gone = { id: "a1", bookId: "b1", deletedAt: "2026-11-30T10:00:00Z" };
+  const kept = { id: "a1", bookId: "b1" };
+  assert.equal(revives(kept, gone, "annotations", new Set(["b1"])), true);
+  assert.equal(revives(kept, gone, "annotations", new Set()), false);
+  assert.equal(revives({ id: "b1" }, { id: "b1", deletedAt: gone.deletedAt }, "books", new Set(["b1"])), true);
+  assert.equal(revives(gone, gone, "annotations", new Set(["b1"])), false);
+});
+
+test("exporting one book as Markdown does not count as a backup", async () => {
+  const source = await read("assets/js/backup.js");
+  assert.doesNotMatch(source.slice(source.indexOf("export async function exportBookMarkdown")), /lastSuccessfulBackupAt/);
 });

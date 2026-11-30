@@ -160,9 +160,22 @@ const newer = (incoming, local, storeName) => {
   return String(incoming.updatedAt || "").localeCompare(String(local.updatedAt || "")) > 0;
 };
 
+// Deleting a book marks it and all its records as deleted with a newer revision.
+// Restoring a backup that still has the book must bring those back.
+async function revivableBooks(payload) {
+  const incoming = new Set(payload.data.books.filter(book => !book.deletedAt).map(book => book.id));
+  return new Set((await getAll("books")).filter(book => book.deletedAt && incoming.has(book.id)).map(book => book.id));
+}
+
+export const revives = (incoming, local, storeName, bookIds) => Boolean(
+  local?.deletedAt && !incoming.deletedAt
+  && bookIds.has(storeName === "books" ? incoming.id : incoming.bookId)
+);
+
 export async function previewRestore(payload) {
   validateBackup(payload);
   const preview = { books: payload.data.books.length, added: 0, updated: 0, conflicts: 0, orphaned: 0 };
+  const revivable = await revivableBooks(payload);
   for (const store of RECORD_STORES) {
     const local = await getAll(store);
     const key = record => store === "readingStates" ? record.bookId : record.id;
@@ -171,8 +184,10 @@ export async function previewRestore(payload) {
       const current = map.get(key(incoming));
       if (!current) preview.added++;
       else if (JSON.stringify(current) !== JSON.stringify(incoming)) {
-        preview.updated++;
-        if ((current.revision || 0) === (incoming.revision || 0) && current.updatedAt !== incoming.updatedAt) preview.conflicts++;
+        const conflict = (current.revision || 0) === (incoming.revision || 0) && current.updatedAt !== incoming.updatedAt;
+        // Count only what a merge will actually change.
+        if (conflict || newer(incoming, current, store) || revives(incoming, current, store, revivable)) preview.updated++;
+        if (conflict) preview.conflicts++;
       }
       if (incoming.orphaned) preview.orphaned++;
     }
@@ -187,15 +202,17 @@ const preserveLocalBookFields = (incoming, local) => ({
   // Backups never carry a cover, so a book that is new to this device simply has
   // none yet — stored as an explicit null, matching importPublication().
   coverBlob: local?.coverBlob ?? null,
-  activeFileHash: local?.activeFileHash ?? incoming.activeFileHash ?? null
+  activeFileHash: local?.activeFileHash ?? incoming.activeFileHash ?? null,
+  ...(local?.lastFileHash ? { lastFileHash: local.lastFileHash } : {})
 });
 
 export async function restoreBackup(payload, mode = "merge") {
   validateBackup(payload);
   const restorePreview = await previewRestore(payload);
   const localBooks = new Map((await getAll("books")).map(book => [book.id, book]));
+  const revivable = await revivableBooks(payload);
   const db = await openDatabase();
-  const stores = [...RECORD_STORES, "preferences"];
+  const stores = [...RECORD_STORES, "preferences", "publicationFiles"];
   const transaction = db.transaction(stores, "readwrite");
   const done = new Promise((resolve, reject) => {
     transaction.oncomplete = resolve;
@@ -224,6 +241,11 @@ export async function restoreBackup(payload, mode = "merge") {
       const request = store.get(key);
       request.onsuccess = () => {
         const current = request.result;
+        if (revives(incoming, current, storeName, revivable)) {
+          const revived = storeName === "books" ? preserveLocalBookFields(incoming, current) : incoming;
+          store.put({ ...revived, revision: (current.revision || 0) + 1, updatedAt: now() });
+          return;
+        }
         const preserveConflicts = ["annotations", "vocabulary"].includes(storeName);
         const isConflict = current && preserveConflicts
           && (current.revision || 0) === (incoming.revision || 0)
@@ -247,6 +269,21 @@ export async function restoreBackup(payload, mode = "merge") {
         }
       };
     }
+  }
+  if (mode === "replace") {
+    // Book files stay on the device. Hand each to the restored book that uses it,
+    // so none is left owned by a book that no longer exists.
+    const restored = payload.data.books.filter(book => !book.deletedAt)
+      .map(book => preserveLocalBookFields(book, localBooks.get(book.id)));
+    const ids = new Set(restored.map(book => book.id));
+    const cursorRequest = transaction.objectStore("publicationFiles").openCursor();
+    cursorRequest.onsuccess = () => {
+      const cursor = cursorRequest.result;
+      if (!cursor) return;
+      const owner = restored.find(book => book.activeFileHash === cursor.value.fileHash);
+      if (owner && !ids.has(cursor.value.bookId)) cursor.update({ ...cursor.value, bookId: owner.id });
+      cursor.continue();
+    };
   }
   await done;
   return restorePreview;
@@ -315,6 +352,6 @@ export async function exportBookMarkdown(book) {
   }
   const blob = new Blob([lines.join("\n")], { type: "text/markdown" });
   const name = `${safeName(book.title)}--${book.id.slice(0, 8)}.md`;
+  // One book's notes are not a backup, so the backup date is left alone.
   await shareOrDownload(blob, name, `${book.title} — Petal Reader notes`);
-  await setMeta("lastSuccessfulBackupAt", now());
 }

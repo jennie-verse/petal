@@ -95,7 +95,7 @@ test("foldable/wide-screen layout rules and matching build stamps", async () => 
   assert.match(engine, /this\.view\.addEventListener\("click"[\s\S]*page-tap/);
   assert.match(engine, /event\.key === "PageDown"/);
   const stamp = version.match(/APP_BUILD = "([^"]+)"/)[1];
-  assert.equal(stamp, "2026.11.30-pdfbooks1");
+  assert.equal(stamp, "2026.11.30-pdfbooks2");
   assert.ok(sw.includes(`const VERSION = "petal-reader-v1.0.0-${stamp}"`));
 });
 

@@ -1,4 +1,4 @@
-const VERSION = "petal-reader-v1.0.0-2026.11.30-pdfbooks1";
+const VERSION = "petal-reader-v1.0.0-2026.11.30-pdfbooks2";
 // Character maps fetched on demand are tied to the PDF.js version, not to the app
 // build, so an app update keeps them available offline. Rename with vendor/pdfjs.
 const PDF_ASSETS = "petal-reader-pdfjs-6.2.108";

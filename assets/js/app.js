@@ -333,7 +333,8 @@ async function importFiles(files) {
         state.reconnectBookId = null;
       } else {
         const result = await importPublication({ file, fileHash, metadata: inspection.metadata, coverBlob: inspection.coverBlob });
-        toast(result.duplicate ? "This file is already in your library." : `${result.book.title} was added.`);
+        toast(result.duplicate ? "This file is already in your library."
+          : `${result.book.title} was ${result.reconnected ? "reconnected" : "added"}.`);
         if (!result.duplicate && inspection.metadata.hasTextLayer === false) {
           toast("This PDF has no selectable text (scanned pages). You can read and bookmark it, but not search or highlight.", 7000);
         }
@@ -375,6 +376,9 @@ async function renderReader(bookId) {
   const publication = await getBookFile(book);
   if (!publication) {
     toast(`Reconnect the ${formatName(book)} file before reading.`);
+    // Leave the reader address, so tapping the same book again asks again.
+    history.replaceState(null, "", "#library");
+    await renderLibrary();
     openBookMenu(book.id);
     return;
   }
@@ -654,7 +658,9 @@ function openGoToPage() {
 async function runGoToPage() {
   const input = document.querySelector("#page-input");
   if (!input) return;
-  if (await state.reader.goToPageInput(input.value)) closeOverlay();
+  const value = input.value;
+  clearSelection();
+  if (await state.reader.goToPageInput(value)) closeOverlay();
   else {
     toast("There is no page with that number.");
     input.focus();
@@ -901,6 +907,11 @@ async function openRecords(tab = "highlights") {
     : tab === "notes"
       ? records.annotations.filter(item => item.kind === "note" || (item.kind === "highlight" && item.note))
       : records.annotations.filter(item => item.kind === "highlight");
+  // The database returns records in the order of their random ids.
+  items = [...items].sort((a, b) =>
+    (Number(a.locator?.spineIndex) || 0) - (Number(b.locator?.spineIndex) || 0)
+    || (Number(a.locator?.progression) || 0) - (Number(b.locator?.progression) || 0)
+    || String(a.createdAt || "").localeCompare(String(b.createdAt || "")));
   const chapters = [...new Set(items.map(item => item.locator?.chapterLabel).filter(Boolean))];
   const body = `<div class="segmented tabs" role="tablist" aria-label="Reading records">${tabs.map(name => `<button data-action="record-tab" data-tab="${name}" class="${name === tab ? "selected" : ""}" role="tab" aria-selected="${name === tab}">${name[0].toUpperCase() + name.slice(1)}</button>`).join("")}</div>
     <div role="tabpanel">
@@ -1254,8 +1265,9 @@ app.addEventListener("click", async event => {
       const searchStatus = document.querySelector("#search-status");
       if (searchStatus) searchStatus.textContent = "Search cancelled.";
     }
-    else if (action === "search-go" || action === "record-go") { await state.reader.goTo(button.dataset.cfi); closeOverlay(); }
-    else if (action === "toc-go") { await state.reader.goTo(button.dataset.href); closeOverlay(); }
+    // A selection bar left from the previous place would act on that place.
+    else if (action === "search-go" || action === "record-go") { clearSelection(); await state.reader.goTo(button.dataset.cfi); closeOverlay(); }
+    else if (action === "toc-go") { clearSelection(); await state.reader.goTo(button.dataset.href); closeOverlay(); }
     else if (action === "setting-choice") { await updateSetting(button.dataset.key, button.dataset.value); reopenSettings(); }
     else if (action === "setting-toggle") { await updateSetting(button.dataset.key, !state.preferences[button.dataset.key]); reopenSettings(); }
     else if (action === "theme") { await updateSetting("theme", button.dataset.theme); reopenSettings(); }
@@ -1398,6 +1410,7 @@ app.addEventListener("change", async event => {
     }
   }
   if (target.matches(".reader-range")) {
+    clearSelection();
     await state.reader?.goToFraction(Number(target.value) / 1000);
   }
   if (target.matches("[data-record-filter], [data-record-chapter], [data-record-color], [data-record-order]")) {
