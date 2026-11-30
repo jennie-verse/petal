@@ -1,7 +1,7 @@
 {
   "name": "Petal Reader",
   "short_name": "Petal",
-  "description": "A private, customizable EPUB reader with local notes and Obsidian export.",
+  "description": "A private EPUB and PDF reader with local notes and Obsidian export.",
   "id": "./",
   "start_url": "./",
   "scope": "./",

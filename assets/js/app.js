@@ -14,6 +14,8 @@ import {
   queueReadingSession, redactJournalContent, toggleJournal, isJournalContentEnabled, setJournalContentEnabled
 } from "./journal.js";
 import { inspectEpub, ReaderEngineAdapter } from "./reader-engine.js";
+import { inspectPdf, PdfReaderAdapter } from "./pdf-engine.js";
+import { PDF_VIEW_KEY, detectBookFormat, normalizePdfView } from "./pdf-core.js";
 import { lookup, formatPartOfSpeech } from "./dictionary.js";
 import {
   exportJsonBackup, readBackupFile, previewRestore, restoreBackup, exportBookMarkdown
@@ -48,6 +50,7 @@ const state = {
   waitingWorker: null,
   locationSaveTimer: null,
   pendingReadingState: null,
+  pendingActivity: null,
   demo: new URLSearchParams(location.search).has("demo") || location.hash === "#demo"
 };
 
@@ -70,6 +73,23 @@ function setUiScale(step) {
   localStorage.setItem(UI_SCALE_KEY, String(step));
   applyUiScale();
 }
+
+// How PDF pages are shown (scroll or pages, fit, zoom). A device preference like
+// the app text size, so it lives in localStorage rather than in the backup.
+function loadPdfView() {
+  try {
+    return normalizePdfView(JSON.parse(localStorage.getItem(PDF_VIEW_KEY) || "null"));
+  } catch {
+    return normalizePdfView(null);
+  }
+}
+function storePdfView(view) {
+  try { localStorage.setItem(PDF_VIEW_KEY, JSON.stringify(view)); } catch {}
+}
+
+const formatOf = book => book?.format === "pdf" ? "pdf" : "epub";
+const formatName = book => formatOf(book).toUpperCase();
+const formatBadge = book => formatOf(book) === "pdf" ? `<span class="format-badge">PDF</span> ` : "";
 
 const escapeHtml = value => String(value ?? "")
   .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
@@ -207,8 +227,8 @@ async function renderLibrary() {
     app.innerHTML = `<div class="app screen">${header}${statusStrip()}<main id="main" class="empty-state shell-width">
       <img class="empty-illustration" src="./assets/images/empty-library.png" alt="">
       <h2>Your quiet library</h2>
-      <p>Import a DRM-free EPUB from Files to begin reading. Your book copy and reading records stay on this device.</p>
-      <button class="button primary" data-action="import">${icon("import")}Import EPUB</button>
+      <p>Import a DRM-free EPUB or a PDF from Files to begin reading. Your book copy and reading records stay on this device.</p>
+      <button class="button primary" data-action="import">${icon("import")}Import book</button>
       <ol class="onboarding-steps">
         <li><span class="step-number">1</span>${icon("book")}<span>Choose from Files</span></li>
         <li><span class="step-number">2</span>${icon("book")}<span>Read and customize</span></li>
@@ -227,7 +247,7 @@ async function renderLibrary() {
         <img class="book-cover" src="${escapeHtml(cover)}" alt="">
         <div class="book-copy">
           <h3 class="book-title">${escapeHtml(book.title)}</h3>
-          <p class="book-author">${escapeHtml(book.author)}</p>
+          <p class="book-author">${formatBadge(book)}${escapeHtml(book.author)}</p>
           <div class="progress-row"><span>${progress}%</span><div class="progress-track" aria-hidden="true"><div class="progress-fill" style="width:${progress}%"></div></div></div>
         </div>
       </button>
@@ -241,14 +261,14 @@ async function renderLibrary() {
       <img class="book-cover" src="${escapeHtml(recentCover)}" alt="Cover of ${escapeHtml(recent.title)}">
       <div class="book-copy">
         <div class="book-heading"><h3 class="book-title">${escapeHtml(recent.title)}</h3><button class="icon-button" data-action="book-menu" data-book-id="${escapeHtml(recent.id)}" aria-label="More options for ${escapeHtml(recent.title)}">${icon("more")}</button></div>
-        <p class="book-author">${escapeHtml(recent.author)}</p>
+        <p class="book-author">${formatBadge(recent)}${escapeHtml(recent.author)}</p>
         <p class="book-chapter">${escapeHtml(recent.chapterLabel)}</p>
         <div class="progress-row"><span>${progress}%</span><div class="progress-track" role="progressbar" aria-label="Reading progress" aria-valuenow="${progress}" aria-valuemin="0" aria-valuemax="100"><div class="progress-fill" style="width:${progress}%"></div></div></div>
         <button class="button primary" data-action="open-book" data-book-id="${escapeHtml(recent.id)}">Continue</button>
       </div>
     </article>
     ${others.length ? `<h2 class="subheading">Recent books</h2><div class="book-list">${rows.join("")}</div>` : ""}
-  </main><div class="import-dock"><button class="button primary" data-action="import">${icon("import")}Import EPUB</button></div></div>`;
+  </main><div class="import-dock"><button class="button primary" data-action="import">${icon("import")}Import book</button></div></div>`;
 }
 
 function renderImportProgress(fileName, progress, message = "Preparing your book…") {
@@ -295,9 +315,14 @@ async function importFiles(files) {
     try {
       renderImportProgress(file.name, .02);
       if (state.storage.quota && file.size * 1.3 > state.storage.quota - state.storage.usage) {
-        throw new Error("There may not be enough device storage for this EPUB.");
+        throw new Error("There may not be enough device storage for this book.");
       }
-      const inspection = await inspectEpub(file);
+      const format = await detectBookFormat(file);
+      const reconnecting = state.reconnectBookId && state.books.find(item => item.id === state.reconnectBookId);
+      if (reconnecting && formatOf(reconnecting) !== format) {
+        throw new Error(`Choose the ${formatName(reconnecting)} file of “${reconnecting.title}”.`);
+      }
+      const inspection = format === "pdf" ? await inspectPdf(file) : await inspectEpub(file);
       if (state.importCancelled) throw new DOMException("Import cancelled.", "AbortError");
       const fileHash = await hashFile(file);
       if (state.importCancelled) throw new DOMException("Import cancelled.", "AbortError");
@@ -308,7 +333,10 @@ async function importFiles(files) {
         state.reconnectBookId = null;
       } else {
         const result = await importPublication({ file, fileHash, metadata: inspection.metadata, coverBlob: inspection.coverBlob });
-        toast(result.duplicate ? "This EPUB is already in your library." : `${result.book.title} was added.`);
+        toast(result.duplicate ? "This file is already in your library." : `${result.book.title} was added.`);
+        if (!result.duplicate && inspection.metadata.hasTextLayer === false) {
+          toast("This PDF has no selectable text (scanned pages). You can read and bookmark it, but not search or highlight.", 7000);
+        }
       }
     } catch (error) {
       if (error.name !== "AbortError") showError(error);
@@ -319,7 +347,9 @@ async function importFiles(files) {
   state.importWorker?.terminate();
   state.importWorker = null;
   state.importReject = null;
-  if (state.importCancelled) state.reconnectBookId = null;
+  // One file chooser, one reconnection: a failed attempt must not turn the next
+  // ordinary import into a reconnect.
+  state.reconnectBookId = null;
   document.querySelector(".import-progress")?.remove();
   await refresh();
   location.hash = "#library";
@@ -336,7 +366,7 @@ async function renderReader(bookId) {
   const book = state.books.find(item => item.id === bookId);
   if (!book) {
     if (String(bookId).startsWith("demo-")) {
-      toast("Import an EPUB to use the real reader.");
+      toast("Import a book to use the real reader.");
       location.hash = "#library";
       return;
     }
@@ -344,7 +374,7 @@ async function renderReader(bookId) {
   }
   const publication = await getBookFile(book);
   if (!publication) {
-    toast("Reconnect the EPUB file before reading.");
+    toast(`Reconnect the ${formatName(book)} file before reading.`);
     openBookMenu(book.id);
     return;
   }
@@ -353,7 +383,8 @@ async function renderReader(bookId) {
   state.readerToolsVisible = true;
   const readingState = await get("readingStates", book.id);
   const records = await getBookRecords(book.id);
-  app.innerHTML = `<div class="app reader-screen">
+  const isPdf = formatOf(book) === "pdf";
+  app.innerHTML = `<div class="app reader-screen${isPdf ? " pdf-reader" : ""}">
     <header class="reader-toolbar" id="reader-toolbar">
       <button class="icon-button" data-action="close-reader" aria-label="Close book">${icon("close")}</button>
       <div class="reader-title">${escapeHtml(book.title)}</div>
@@ -371,7 +402,11 @@ async function renderReader(bookId) {
     </footer>
     <div id="selection-root"></div><div id="overlay-root"></div>
   </div>`;
-  state.reader = new ReaderEngineAdapter(document.querySelector(".reader-host"));
+  state.currentLocation = null;
+  const host = document.querySelector(".reader-host");
+  const reader = isPdf ? new PdfReaderAdapter(host, loadPdfView()) : new ReaderEngineAdapter(host);
+  state.reader = reader;
+  state.reader.addEventListener("view-change", event => storePdfView(event.detail));
   state.reader.addEventListener("relocate", onRelocate);
   state.reader.addEventListener("selection", event => {
     if (event.detail) showSelectionBar(event.detail);
@@ -408,7 +443,14 @@ async function renderReader(bookId) {
     else if (zone === "next") state.reader.next();
     else toggleReaderTools();
   });
-  await state.reader.open(publication, readingState?.locator, state.preferences, records.annotations);
+  try {
+    await reader.open(publication, readingState?.locator, state.preferences, records.annotations);
+  } catch (error) {
+    // Closing the book while it is still opening is not an error.
+    if (state.reader !== reader) return;
+    throw error;
+  }
+  if (state.reader !== reader) return;
   await updateBook(book.id, { lastOpenedAt: now() });
   await beginReadingSession(book, readingState || {});
 }
@@ -425,7 +467,9 @@ async function onRelocate(event) {
   if (range) range.value = Math.round(progress * 1000);
   if (label) label.textContent = `${Math.round(progress * 100)}%`;
   if (chapter) chapter.textContent = location.chapterLabel || "Current chapter";
-  if (locationLabel) {
+  if (locationLabel && location.locationLabel) {
+    locationLabel.textContent = location.locationLabel;
+  } else if (locationLabel) {
     const current = Number(location.locationCurrent || 0) + 1;
     const total = Number(location.locationTotal || 0);
     locationLabel.textContent = total ? `Location ${current} / ${total}` : "Location —";
@@ -441,7 +485,11 @@ async function onRelocate(event) {
     chapterLabel: location.chapterLabel,
     progression: progress
   });
-  await noteReaderActivity({ progression: progress, chapterLabel: location.chapterLabel });
+  const activity = { progression: progress, chapterLabel: location.chapterLabel };
+  // A PDF reports its position on every scrolled frame, so its session is saved
+  // together with the (delayed) reading position instead.
+  if (state.reader?.kind === "pdf") state.pendingActivity = activity;
+  else await noteReaderActivity(activity);
 }
 
 function scheduleReadingState(patch) {
@@ -455,6 +503,9 @@ async function flushReadingState() {
   state.locationSaveTimer = null;
   const pending = state.pendingReadingState;
   state.pendingReadingState = null;
+  const activity = state.pendingActivity;
+  state.pendingActivity = null;
+  if (activity) await noteReaderActivity(activity);
   if (pending) await saveReadingState(pending.bookId, pending.patch);
 }
 
@@ -506,8 +557,9 @@ async function createHighlight(kind = "highlight", note = "", semanticColor = "c
     locator: {
       cfiRange: selection.cfiRange,
       spineIndex: selection.spineIndex,
-      chapterLabel: state.currentLocation?.chapterLabel,
-      progression: state.currentLocation?.progression || 0,
+      chapterLabel: selection.chapterLabel || state.currentLocation?.chapterLabel,
+      progression: selection.progression ?? (state.currentLocation?.progression || 0),
+      ...(selection.pageLabel ? { pageLabel: selection.pageLabel } : {}),
       textQuote: { exact: selection.exact, prefix: selection.prefix, suffix: selection.suffix }
     },
     quote: selection.exact,
@@ -533,7 +585,8 @@ function overlay(html, className = "sheet-backdrop") {
   }
   const dialog = root.querySelector('[role="dialog"]');
   if (dialog) {
-    setTimeout(() => dialog.querySelector("[autofocus], button, input, select, textarea")?.focus(), 0);
+    setTimeout(() => (dialog.querySelector("[autofocus]")
+      || dialog.querySelector("button, input, select, textarea"))?.focus(), 0);
   }
 }
 
@@ -559,13 +612,59 @@ function sheetTemplate(title, body, footer = "", wide = false) {
   </section>`;
 }
 
+const THEMES = [
+  ["paper", "Paper", "#fffcf7"], ["rose", "Rose", "#fff0f4"], ["mint", "Mint", "#eef8f3"],
+  ["sky", "Sky", "#f0f7fb"], ["lavender", "Lavender", "#f7f2fb"], ["beige", "Soft Beige", "#f4eadc"]
+];
+
+function themeGrid(action, selected) {
+  return `<div class="theme-grid">${THEMES.map(([key,label,color]) => `<button class="theme-button ${selected === key ? "selected" : ""}" style="--swatch:${color}" data-action="${action}" data-theme="${key}" aria-pressed="${selected === key}">${selected === key ? icon("check") : ""}<span>${label}</span></button>`).join("")}</div>`;
+}
+
+function openPdfSettings() {
+  const view = state.reader.getViewSettings();
+  const choice = (key, options, label) => `<div class="settings-group"><h3>${label}</h3><div class="segmented" role="group" aria-label="${label}">${options.map(([value, text]) => `<button data-action="pdf-view" data-key="${key}" data-value="${value}" class="${view[key] === value ? "selected" : ""}" aria-pressed="${view[key] === value}">${text}</button>`).join("")}</div></div>`;
+  const body = `${choice("flow", [["scroll", "Scroll"], ["paged", "Pages"]], "Reading style")}
+    ${choice("fit", [["width", "Fit width"], ["page", "Fit page"]], "Page size")}
+    <div class="settings-group"><h3>Zoom</h3><div class="zoom-row">
+      <button class="button secondary" data-action="pdf-zoom" data-step="out" aria-label="Zoom out">−</button>
+      <output data-zoom-output aria-live="polite">${Math.round(view.zoom * 100)}%</output>
+      <button class="button secondary" data-action="pdf-zoom" data-step="in" aria-label="Zoom in">+</button>
+      <button class="button secondary" data-action="pdf-zoom" data-step="reset">Reset zoom</button>
+    </div><p class="dictionary-meta">You can also pinch the page to zoom.</p></div>
+    ${choice("spread", [["auto", "Auto"], ["1", "1 Page"], ["2", "2 Pages"]], "Page view")}
+    <div class="settings-group"><h3>Paper color</h3>${themeGrid("pdf-theme", view.paper)}</div>`;
+  const footer = `<button class="button secondary" data-action="pdf-reset">Reset</button><button class="button primary" data-action="close-overlay">Done</button>`;
+  overlay(sheetTemplate("Reading settings", body, footer, true));
+}
+
+function applyPdfView(patch) {
+  state.reader.setView(patch);
+  storePdfView(state.reader.getViewSettings());
+}
+
+function openGoToPage() {
+  const total = state.reader.pageCount;
+  const body = `<label for="page-input"><strong>Page number</strong></label>
+    <p class="dictionary-meta">Type the number printed on the page. This file has ${total} pages; add # to use the position in the file (for example #12).</p>
+    <input id="page-input" class="field-input" type="text" inputmode="text" autocomplete="off" autocapitalize="off" enterkeyhint="go" autofocus>`;
+  overlay(sheetTemplate("Go to page", body, `<button class="button secondary" data-action="close-overlay">Cancel</button><button class="button primary" data-action="run-goto-page">Go</button>`));
+}
+
+async function runGoToPage() {
+  const input = document.querySelector("#page-input");
+  if (!input) return;
+  if (await state.reader.goToPageInput(input.value)) closeOverlay();
+  else {
+    toast("There is no page with that number.");
+    input.focus();
+  }
+}
+
 function openSettings() {
+  if (state.reader?.kind === "pdf") return openPdfSettings();
   const p = state.preferences;
   const presetNames = ["original", "comfortable", "focus", "large", "custom"];
-  const themes = [
-    ["paper", "Paper", "#fffcf7"], ["rose", "Rose", "#fff0f4"], ["mint", "Mint", "#eef8f3"],
-    ["sky", "Sky", "#f0f7fb"], ["lavender", "Lavender", "#f7f2fb"], ["beige", "Soft Beige", "#f4eadc"]
-  ];
   // Sliders, not steppers: a stepper tap re-rendered the whole sheet, which reset
   // scroll position and stole focus. The range input updates in place instead.
   const slider = key => {
@@ -580,7 +679,7 @@ function openSettings() {
     </div>`;
   };
   const body = `<div class="segmented">${presetNames.map(name => `<button data-action="preset" data-preset="${name}" class="${p.preset === name ? "selected" : ""}">${name === "large" ? "Large Print" : name[0].toUpperCase() + name.slice(1)}</button>`).join("")}</div>
-    <div class="settings-group"><h3>Theme</h3><div class="theme-grid">${themes.map(([key,label,color]) => `<button class="theme-button ${p.theme === key ? "selected" : ""}" style="--swatch:${color}" data-action="theme" data-theme="${key}">${p.theme === key ? icon("check") : ""}<span>${label}</span></button>`).join("")}</div></div>
+    <div class="settings-group"><h3>Theme</h3>${themeGrid("theme", p.theme)}</div>
     <div class="settings-group"><h3><label for="font-family">Font</label></h3><select id="font-family" data-setting="fontFamily" style="width:100%">
       ${READER_FONTS.map(font => `<option ${p.fontFamily === font.value ? "selected" : ""} value="${escapeHtml(font.value)}">${escapeHtml(font.label)}</option>`).join("")}
     </select></div>
@@ -674,6 +773,7 @@ function reopenSettings() {
       + (data.value ? `[data-value="${data.value}"]` : "")
       + (data.theme ? `[data-theme="${data.theme}"]` : "")
       + (data.preset ? `[data-preset="${data.preset}"]` : "")
+      + (data.step ? `[data-step="${data.step}"]` : "")
     : null;
   openSettings();
   const restore = () => {
@@ -717,7 +817,10 @@ function flattenToc(items, depth = 0) {
 }
 
 function openViewMenu() {
+  const goToPage = state.reader?.kind === "pdf"
+    ? `<button class="button secondary" data-action="goto-page">${icon("chevronRight")}Go to page</button>` : "";
   const body = `<div class="button-row" style="display:grid">
+      ${goToPage}
       <button class="button secondary" data-action="contents">${icon("menu")}Table of contents</button>
       <button class="button secondary" data-action="search">${icon("search")}Search book</button>
       <button class="button secondary" data-action="records">${icon("note")}Reading records</button>
@@ -728,11 +831,15 @@ function openViewMenu() {
 
 function openContents() {
   const toc = flattenToc(state.reader.getTOC());
-  const body = toc.length ? `<ul class="toc-list">${toc.map(item => `<li><button class="toc-row" style="padding-left:${12 + item.depth * 18}px" data-action="toc-go" data-href="${escapeHtml(item.href)}"><span>${escapeHtml(item.label || "Untitled section")}</span>${icon("chevronRight")}</button></li>`).join("")}</ul>` : `<div class="empty-list">This EPUB does not contain a table of contents.</div>`;
+  const body = toc.length ? `<ul class="toc-list">${toc.map(item => `<li><button class="toc-row" style="padding-left:${12 + item.depth * 18}px" data-action="toc-go" data-href="${escapeHtml(item.href)}"><span>${escapeHtml(item.label || "Untitled section")}</span>${icon("chevronRight")}</button></li>`).join("")}</ul>` : `<div class="empty-list">This book does not contain a table of contents.</div>`;
   overlay(sheetTemplate("Table of contents", body));
 }
 
 function openSearch() {
+  if (state.currentBook?.hasTextLayer === false) {
+    toast("This PDF has no selectable text, so it cannot be searched.");
+    return;
+  }
   const body = `<div class="segmented tabs"><button data-action="contents">Contents</button><button class="selected">Search</button></div>
     <div class="search-field">${icon("search")}<input id="book-search" type="search" placeholder="Search this book" autocomplete="off" aria-label="Search this book"><button class="icon-button" data-action="run-search" aria-label="Start search">${icon("search")}</button></div>
     <div class="search-status" id="search-status"><span>Enter a word or phrase.</span></div><div class="thin-progress" hidden><span style="width:0"></span></div>
@@ -754,9 +861,11 @@ async function runSearch() {
   progress.hidden = false;
   status.innerHTML = `<span>Searching…</span><button class="text-button" data-action="cancel-search">Cancel search</button>`;
   let count = 0;
+  let limited = false;
   try {
     for await (const result of state.reader.search(query, state.searchController.signal)) {
       if (typeof result === "string") break;
+      if (result.limit) limited = true;
       if (typeof result.progress === "number") {
         bar.style.width = `${Math.round(result.progress * 100)}%`;
         status.querySelector("span").textContent = `Searching ${Math.round(result.progress * 100)}%…`;
@@ -769,7 +878,9 @@ async function runSearch() {
         results.append(li);
       }
     }
-    status.innerHTML = `<span>${count} result${count === 1 ? "" : "s"}</span>`;
+    status.innerHTML = limited
+      ? `<span>First ${count} results — type a longer phrase to narrow them.</span>`
+      : `<span>${count} result${count === 1 ? "" : "s"}</span>`;
     bar.style.width = "100%";
   } catch (error) {
     if (error.name !== "AbortError") status.textContent = error.message;
@@ -807,7 +918,7 @@ async function openRecords(tab = "highlights") {
       const noteButton = (tab === "highlights" || tab === "notes")
         ? `<button class="icon-button" data-action="edit-annotation-note" data-id="${escapeHtml(record.id)}" aria-label="${record.note ? "Edit note" : "Add note"}">${icon("note")}</button>`
         : "";
-      return `<li data-record-item data-search="${escapeHtml(searchText)}" data-chapter="${escapeHtml(record.locator?.chapterLabel || "")}" data-color="${escapeHtml(record.semanticColor || "")}" data-created="${escapeHtml(record.createdAt || "")}" data-spine="${Number(record.locator?.spineIndex || 0)}" data-progression="${Number(record.locator?.progression || 0)}"><button class="record-row" data-action="record-go" data-cfi="${escapeHtml(record.locator?.cfiRange || record.locator?.cfi || "")}"><span><span class="record-meta"><i class="semantic-dot" style="--dot:${semanticColor(record.semanticColor)}"></i>${escapeHtml(record.locator?.chapterLabel || "Saved location")} · ${escapeHtml(formatDate(record.createdAt))}</span><strong>${escapeHtml(text)}</strong>${record.note || record.definition ? `<p>${escapeHtml(record.note || record.definition)}</p>` : ""}</span>${icon("chevronRight")}</button>${noteButton}</li>`;
+      return `<li data-record-item data-search="${escapeHtml(searchText)}" data-chapter="${escapeHtml(record.locator?.chapterLabel || "")}" data-color="${escapeHtml(record.semanticColor || "")}" data-created="${escapeHtml(record.createdAt || "")}" data-spine="${Number(record.locator?.spineIndex || 0)}" data-progression="${Number(record.locator?.progression || 0)}"><button class="record-row" data-action="record-go" data-cfi="${escapeHtml(record.locator?.cfiRange || record.locator?.cfi || "")}"><span><span class="record-meta"><i class="semantic-dot" style="--dot:${semanticColor(record.semanticColor)}"></i>${escapeHtml(record.locator?.chapterLabel || "Saved location")}${record.locator?.pageLabel ? ` · p. ${escapeHtml(record.locator.pageLabel)}` : ""} · ${escapeHtml(formatDate(record.createdAt))}</span><strong>${escapeHtml(text)}</strong>${record.note || record.definition ? `<p>${escapeHtml(record.note || record.definition)}</p>` : ""}</span>${icon("chevronRight")}</button>${noteButton}</li>`;
     }).join("") : `<li class="empty-list">No ${escapeHtml(tab)} yet.</li>`}</ul>
     <p class="record-count" data-record-count>${items.length} saved item${items.length === 1 ? "" : "s"}</p>
     </div>`;
@@ -890,8 +1001,9 @@ async function saveWord(index = null) {
     locator: {
       cfiRange: selection.cfiRange,
       spineIndex: selection.spineIndex,
-      chapterLabel: state.currentLocation?.chapterLabel,
-      progression: state.currentLocation?.progression || 0,
+      chapterLabel: selection.chapterLabel || state.currentLocation?.chapterLabel,
+      progression: selection.progression ?? (state.currentLocation?.progression || 0),
+      ...(selection.pageLabel ? { pageLabel: selection.pageLabel } : {}),
       textQuote: { exact: selection.exact, prefix: selection.prefix, suffix: selection.suffix }
     }
   });
@@ -931,7 +1043,9 @@ async function addCurrentBookmark() {
       cfi: state.currentLocation.cfi,
       spineIndex: state.currentLocation.spineIndex,
       chapterLabel: state.currentLocation.chapterLabel,
-      progression: state.currentLocation.progression
+      progression: state.currentLocation.progression,
+      ...(state.currentLocation.pageLabel && state.reader?.kind === "pdf"
+        ? { pageLabel: state.currentLocation.pageLabel } : {})
     }
   });
   await queueArtifact("bookmarks", bookmark, state.currentBook, "created");
@@ -985,7 +1099,8 @@ async function journalSectionHtml() {
 
 async function openExistingAnnotation(cfi) {
   const records = await getAll("annotations", "bookId", state.currentBook.id);
-  const record = records.find(item => item.locator?.cfiRange === cfi || item.locator?.cfi === cfi);
+  const record = records.find(item => !item.deletedAt
+    && (item.locator?.cfiRange === cfi || item.locator?.cfi === cfi));
   if (!record) return;
   const body = `<blockquote>${escapeHtml(record.quote || record.locator?.textQuote?.exact || "")}</blockquote>${record.note ? `<p>${escapeHtml(record.note)}</p>` : ""}`;
   const footer = `<button class="button secondary" data-action="edit-annotation-note" data-id="${escapeHtml(record.id)}">${icon("note")}${record.note ? "Edit note" : "Add note"}</button>`
@@ -1025,10 +1140,10 @@ async function renderBackup() {
         ${state.storage.persisted ? "" : `<button class="text-button" data-action="request-storage">${icon("shield")}Request storage protection</button>`}
       </section>
       <section class="utility-section"><h2>Review stored books</h2><div class="stored-book-list">
-        ${state.books.map(book => `<div class="storage-row"><span><strong>${escapeHtml(book.title)}</strong><small>${book.hasPublication ? "EPUB connected" : "EPUB needs reconnecting"}</small></span>${book.hasPublication ? "" : `<button class="button secondary" data-action="reconnect" data-book-id="${escapeHtml(book.id)}">Reconnect EPUB</button>`}</div>`).join("") || `<p class="dictionary-meta">No stored books.</p>`}
+        ${state.books.map(book => `<div class="storage-row"><span><strong>${escapeHtml(book.title)}</strong><small>${book.hasPublication ? `${formatName(book)} connected` : `${formatName(book)} needs reconnecting`}</small></span>${book.hasPublication ? "" : `<button class="button secondary" data-action="reconnect" data-book-id="${escapeHtml(book.id)}">Reconnect ${formatName(book)}</button>`}</div>`).join("") || `<p class="dictionary-meta">No stored books.</p>`}
       </div></section>
       <section class="utility-section"><h2>About</h2><p class="dictionary-meta">App version ${APP_BUILD}</p></section>
-      <section class="utility-section danger-zone"><h2>Reset Petal Reader</h2><p>Erase every stored EPUB copy, reading position, highlight, note, bookmark, word, and preference on this device.</p>
+      <section class="utility-section danger-zone"><h2>Reset Petal Reader</h2><p>Erase every stored book copy, reading position, highlight, note, bookmark, word, and preference on this device.</p>
         <button class="button danger" data-action="reset-all">${icon("trash")}Erase all local data</button>
       </section>
       <p class="privacy-note">${icon("warning")}<span>Exported JSON and Markdown files are not encrypted. They contain quotations and personal notes.</span></p>
@@ -1042,8 +1157,8 @@ async function openRestorePreview(payload) {
   const body = `<div class="preview-counts"><div><strong>${preview.books}</strong><span>books</span></div><div><strong>${preview.added}</strong><span>new</span></div><div><strong>${preview.updated}</strong><span>updated</span></div><div><strong>${preview.conflicts}</strong><span>conflicts</span></div></div>
     <div class="settings-group"><div class="segmented"><button class="selected" data-action="restore-mode" data-mode="merge">Merge</button><button data-action="restore-mode" data-mode="replace">Replace all</button></div></div>
     ${preview.conflicts ? `<div class="notice">${icon("warning")}<span>Both copies of conflicting notes will be kept for review.</span></div>` : ""}
-    ${preview.orphaned ? `<div class="notice">${icon("book")}<span>${preview.orphaned} records need an EPUB file to reconnect.</span></div>` : ""}
-    <p>Nothing changes until you confirm. EPUB book files already on this device will be kept.</p>`;
+    ${preview.orphaned ? `<div class="notice">${icon("book")}<span>${preview.orphaned} records need a book file to reconnect.</span></div>` : ""}
+    <p>Nothing changes until you confirm. Book files already on this device will be kept.</p>`;
   overlay(`<section class="dialog" role="dialog" aria-modal="true" aria-label="Restore preview" data-restore-mode="merge">
     <header class="sheet-header"><button class="icon-button" data-action="close-overlay" aria-label="Close">${icon("close")}</button><h2>Restore preview</h2><span></span></header>
     <div class="dialog-body">${body}</div><footer class="sheet-footer"><button class="button secondary" data-action="close-overlay">Cancel</button><button class="button primary" data-action="restore-confirm">Restore ${preview.added + preview.updated} items</button></footer>
@@ -1057,7 +1172,7 @@ function openBookMenu(bookId) {
     <div class="button-row" style="display:grid">
       <button class="button secondary" data-action="open-book" data-book-id="${escapeHtml(book.id)}">${icon("book")}Continue reading</button>
       <button class="button secondary" data-action="export-markdown" data-book-id="${escapeHtml(book.id)}">${icon("note")}Export Obsidian Markdown</button>
-      <button class="button secondary" data-action="reconnect" data-book-id="${escapeHtml(book.id)}">${icon("import")}Reconnect EPUB</button>
+      <button class="button secondary" data-action="reconnect" data-book-id="${escapeHtml(book.id)}">${icon("import")}Reconnect ${formatName(book)}</button>
       <button class="button danger" data-action="delete-copy" data-book-id="${escapeHtml(book.id)}">${icon("trash")}Delete app copy only</button>
       <button class="button danger" data-action="delete-all" data-book-id="${escapeHtml(book.id)}">${icon("trash")}Delete book and all records</button>
     </div>`;
@@ -1084,13 +1199,25 @@ app.addEventListener("click", async event => {
   if (!button) return;
   const action = button.dataset.action;
   try {
-    if (action === "import") epubInput.click();
+    if (action === "import") { state.reconnectBookId = null; epubInput.click(); }
     else if (action === "backup") location.hash = "#backup";
     else if (action === "library" || action === "close-reader") location.hash = "#library";
     else if (action === "open-book") { closeOverlay(); location.hash = `#reader/${button.dataset.bookId}`; }
     else if (action === "book-menu") openBookMenu(button.dataset.bookId);
     else if (action === "settings") openSettings();
     else if (action === "contents") openContents();
+    else if (action === "goto-page") openGoToPage();
+    else if (action === "run-goto-page") await runGoToPage();
+    else if (action === "pdf-view") { applyPdfView({ [button.dataset.key]: button.dataset.value }); reopenSettings(); }
+    else if (action === "pdf-zoom") {
+      const step = button.dataset.step;
+      const zoom = state.reader.getViewSettings().zoom;
+      state.reader.setZoom(step === "in" ? zoom * 1.2 : step === "out" ? zoom / 1.2 : 1);
+      storePdfView(state.reader.getViewSettings());
+      reopenSettings();
+    }
+    else if (action === "pdf-theme") { applyPdfView({ paper: button.dataset.theme }); reopenSettings(); }
+    else if (action === "pdf-reset") { applyPdfView(normalizePdfView(null)); reopenSettings(); }
     else if (action === "search") openSearch();
     else if (action === "records") openRecords();
     else if (action === "view-menu") openViewMenu();
@@ -1212,8 +1339,8 @@ app.addEventListener("click", async event => {
     }
     else if (action === "delete-copy") {
       const book = state.books.find(item => item.id === button.dataset.bookId);
-      if (confirm(`Delete only the stored EPUB copy of “${book.title}”? Reading records will stay.`)) {
-        await deleteBookCopy(book.id); closeOverlay(); await refresh(); toast("EPUB app copy deleted."); await renderLibrary();
+      if (confirm(`Delete only the stored ${formatName(book)} copy of “${book.title}”? Reading records will stay.`)) {
+        await deleteBookCopy(book.id); closeOverlay(); await refresh(); toast("App copy deleted."); await renderLibrary();
       }
     }
     else if (action === "delete-all") {
@@ -1298,7 +1425,13 @@ document.addEventListener("keydown", event => {
   const target = event.target;
   const isEditing = target instanceof HTMLElement
     && (target.matches("input, textarea, select, button, [contenteditable='true']") || target.closest('[role="dialog"]'));
-  if (state.reader && !isEditing && !event.metaKey && !event.ctrlKey && !event.altKey) {
+  if (event.key === "Enter" && !event.isComposing && target instanceof HTMLElement) {
+    if (target.id === "book-search") { event.preventDefault(); runSearch().catch(showError); }
+    else if (target.id === "page-input") { event.preventDefault(); runGoToPage().catch(showError); }
+  }
+  if (state.reader?.kind === "pdf") {
+    if (!isEditing && state.reader.handleKey(event)) event.preventDefault();
+  } else if (state.reader && !isEditing && !event.metaKey && !event.ctrlKey && !event.altKey) {
     if (event.key === "ArrowRight" || event.key === "ArrowDown") state.reader.next();
     if (event.key === "ArrowLeft" || event.key === "ArrowUp") state.reader.previous();
     if (event.key === "PageDown" || (event.key === " " && !event.shiftKey)) { event.preventDefault(); state.reader.next(); }
@@ -1337,6 +1470,10 @@ backupInput.addEventListener("change", async () => {
   } catch (error) {
     showError(error);
   }
+});
+
+app.addEventListener("mousedown", event => {
+  if (event.target.closest(".selection-bar")) event.preventDefault();
 });
 
 window.addEventListener("hashchange", renderRoute);

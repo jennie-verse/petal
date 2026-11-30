@@ -5,6 +5,6 @@
   "type": "module",
   "scripts": {
     "test": "node --test tests/*.test.mjs",
-    "test:syntax": "node --check service-worker.js && node --check assets/js/app.js && node --check assets/js/backup.js && node --check assets/js/db.js && node --check assets/js/dictionary.js && node --check assets/js/fonts.js && node --check assets/js/hash-worker.js && node --check assets/js/icons.js && node --check assets/js/version.js && node --check assets/js/journal-record.js && node --check assets/js/journal.js && node --check assets/js/reader-engine.js"
+    "test:syntax": "node --check service-worker.js && node --check assets/js/app.js && node --check assets/js/backup.js && node --check assets/js/db.js && node --check assets/js/dictionary.js && node --check assets/js/fonts.js && node --check assets/js/hash-worker.js && node --check assets/js/icons.js && node --check assets/js/version.js && node --check assets/js/journal-record.js && node --check assets/js/journal.js && node --check assets/js/reader-engine.js && node --check assets/js/reader-colors.js && node --check assets/js/pdf-core.js && node --check assets/js/pdf-engine.js"
   }
 }

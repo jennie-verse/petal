@@ -10,18 +10,31 @@
 
 Safari 탭과 홈 화면 앱의 저장소가 항상 같다고 가정하지 않습니다. 배포 주소도 바꾸지 않는 것이 안전합니다.
 
-## 2. EPUB 가져오기
+## 2. 책 가져오기 (EPUB·PDF)
 
-Petal Reader는 사용 목적에 맞춰 DRM-free 영문 reflowable EPUB 2/3만 지원합니다. DRM EPUB 지원은 제공하지 않습니다.
+Petal Reader는 DRM 없는 영문 reflowable EPUB 2/3과 암호가 없는 PDF를 지원합니다. DRM EPUB 지원은 제공하지 않습니다.
 
-1. `Import EPUB`을 누릅니다.
-2. Files 문서 선택기에서 iCloud Drive의 EPUB을 선택합니다.
+1. `Import book`을 누릅니다.
+2. Files 문서 선택기에서 iCloud Drive의 EPUB 또는 PDF를 선택합니다.
 3. 여러 권을 한 번에 선택할 수 있습니다.
 4. 검사·해시·저장 진행률이 표시됩니다. 필요하면 `Cancel import`를 누릅니다.
 
-원본 EPUB은 수정하지 않습니다. 독서용 복사본만 현재 기기에 저장합니다. 동일한 파일 해시는 중복 저장하지 않습니다.
+원본 파일은 수정하지 않습니다. 독서용 복사본만 현재 기기에 저장합니다. 동일한 파일 해시는 중복 저장하지 않습니다. 서재에서 PDF 책에는 `PDF` 표시가 붙습니다.
 
-## 3. 읽기
+### PDF 책 읽기
+
+PDF는 인쇄된 모양 그대로 보여 줍니다. 글꼴·글자 크기를 바꾸는 대신 확대해서 읽습니다.
+
+- 넘기기: 기본은 위아래로 이어 스크롤합니다. 화면 위쪽/왼쪽을 짧게 탭하면 앞으로, 아래쪽/오른쪽을 탭하면 뒤로 갑니다. 중앙 탭은 도구 표시/숨김입니다.
+- 확대: 두 손가락으로 벌립니다(Mac은 트랙패드 벌리기, 또는 `+` `-` `0` 키). 접은 iPhone Duo에서는 120~150%가 읽기 편합니다.
+- `···`(View) → `Go to page`: 책에 인쇄된 쪽 번호를 넣습니다. 파일의 몇 번째 쪽으로 가려면 `#12`처럼 씁니다. 아래 막대에는 `p. 인쇄 쪽 · 파일 순서 / 전체`가 표시됩니다.
+- `···` → `Table of contents`: PDF에 목차가 들어 있으면 장으로 이동합니다.
+- `···` → `Search book`: 책 전체 검색(처음 400건까지).
+- `···` → `Reading settings`: `Reading style`(Scroll/Pages), `Page size`(Fit width/Fit page), `Zoom`, `Page view`(Auto/1 Page/2 Pages), `Paper color`. 이 설정은 이 기기의 모든 PDF에 적용되고 EPUB 설정과는 별개이며, JSON 백업에는 포함되지 않습니다.
+- 글자를 길게 눌러 선택하면 EPUB과 똑같이 `Highlight`, `Note`, `Dictionary`, `Copy`를 쓸 수 있습니다. 선택은 한 쪽 안에서만 됩니다.
+- 글자 정보가 없는 스캔 PDF는 읽기와 북마크만 됩니다(검색·하이라이트·사전 불가).
+
+## 3. 읽기 (EPUB)
 
 - 화면 위쪽/왼쪽 짧은 탭: 이전 페이지
 - 화면 아래쪽/오른쪽 짧은 탭: 다음 페이지
@@ -38,7 +51,7 @@ Petal Reader는 사용 목적에 맞춰 DRM-free 영문 reflowable EPUB 2/3만 �
 
 iPhone 세로·iPad 세로는 한 페이지가 기본입니다. iPad 가로 Auto는 충분한 폭이 있을 때 두 페이지를 사용합니다. 높이가 낮은 iPhone 가로 Auto는 한 페이지를 유지합니다.
 
-## 4. 읽기 설정
+## 4. 읽기 설정 (EPUB)
 
 프리셋:
 
@@ -88,10 +101,10 @@ iPhone 세로·iPad 세로는 한 페이지가 기본입니다. iPad 가로 Auto
 
 ## 7. JSON 백업·복원
 
-`Backup & storage` → `Export JSON`:
+`Settings` → `Export JSON`:
 
 - 책 정보, 읽기 위치, 설정, 북마크, 하이라이트, 메모, 단어장을 저장합니다.
-- EPUB 파일·검색 캐시·사전 캐시는 포함하지 않습니다.
+- 책 파일(EPUB·PDF)·검색 캐시·사전 캐시는 포함하지 않습니다.
 - iOS Share Sheet가 지원되면 `Save to Files` → iCloud Drive를 선택합니다.
 
 복원:
@@ -101,11 +114,11 @@ iPhone 세로·iPad 세로는 한 페이지가 기본입니다. iPad 가로 Auto
 3. `Merge` 또는 `Replace all`을 선택합니다.
 4. Replace는 현재 JSON 백업을 먼저 저장한 뒤 진행합니다.
 
-다른 기기에 복원하면 EPUB이 없으므로 해당 책 메뉴의 `Reconnect EPUB`으로 원본을 다시 선택합니다. 같은 파일은 SHA-256 해시로 연결됩니다. 개정판처럼 해시가 다른 파일은 CFI, 책 위치, TextQuote를 순서대로 시도하며 유일하지 않은 기록은 `unresolved`로 보존합니다.
+다른 기기에 복원하면 책 파일이 없으므로 해당 책 메뉴의 `Reconnect EPUB` 또는 `Reconnect PDF`로 원본을 다시 선택합니다. 책과 같은 형식의 파일만 연결됩니다. 같은 파일은 SHA-256 해시로 연결됩니다. 개정판처럼 해시가 다른 파일은 CFI, 책 위치, TextQuote를 순서대로 시도하며 유일하지 않은 기록은 `unresolved`로 보존합니다.
 
 ## 8. Obsidian Markdown
 
-`Backup & storage`의 Obsidian 영역에서 책을 선택합니다.
+`Settings`의 Obsidian 영역에서 책을 선택합니다.
 
 - 파일명: `책제목--bookId-short.md`
 - YAML: title, author, book_id, tags, progress, exported_at, app_version
@@ -117,14 +130,14 @@ Petal Reader는 기존 Markdown을 다시 가져오거나 병합하지 않습니
 ## 9. 저장공간과 삭제
 
 - `Request storage protection`: 브라우저에 영구 저장을 요청합니다. 거절되어도 앱은 동작하지만 정기 백업이 필요합니다.
-- `Delete app copy only`: EPUB 복사본만 지우고 기록은 유지합니다.
+- `Delete app copy only`: 책 파일 복사본만 지우고 기록은 유지합니다.
 - `Delete book and all records`: 책과 관련 기록을 삭제 tombstone으로 남긴 뒤 앱에서 숨깁니다.
 - `Erase all local data`: 현재 기기의 모든 Petal Reader 데이터를 지웁니다.
 
 ## 10. 문제 해결
 
-- 책이 열리지 않음: DRM/fixed-layout 여부를 확인하고 EPUB을 다시 연결합니다.
-- 기록은 있지만 책이 없음: 책 메뉴 → `Reconnect EPUB`.
+- 책이 열리지 않음: DRM·fixed-layout·PDF 암호 여부를 확인하고 파일을 다시 연결합니다.
+- 기록은 있지만 책이 없음: 책 메뉴 → `Reconnect EPUB`/`Reconnect PDF`.
 - 업데이트 후 이상함: 앱을 완전히 닫고 다시 엽니다. 업데이트 배너가 있으면 읽기 위치 저장 후 적용합니다.
 - 데이터가 사라짐: 최신 JSON 백업을 복원합니다.
 - Share Sheet가 없음: 브라우저 다운로드 파일을 Files 앱으로 옮깁니다.

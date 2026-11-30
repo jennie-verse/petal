@@ -18,6 +18,15 @@
 - License: BSD-3-Clause
 - License copy: `licenses/zipjs-BSD-3-Clause.txt`
 
+## PDF.js
+
+- Upstream: `mozilla/pdf.js` (`pdfjs-dist` 6.2.108)
+- License: Apache-2.0
+- Files: `vendor/pdfjs/` (unmodified; the sandbox that runs a PDF's own scripts is not shipped)
+- License copy: `licenses/pdfjs-Apache-2.0.txt`
+- Bundled data with their own licenses beside them: `standard_fonts/` (Foxit, Liberation), `wasm/` (OpenJPEG, JBIG2, qcms), `iccs/`
+- The text layer styles in `assets/css/app.css` are trimmed from PDF.js `web/pdf_viewer.css`.
+
 ## Open English WordNet 2025
 
 - Dataset commit: `dc343f2683279ecbb13fab4e2fd778d7b162d287`

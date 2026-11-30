@@ -1,17 +1,10 @@
 import { Overlayer } from "../../vendor/foliate-js/overlayer.js";
 import { fontFaceCss, DEFAULT_FONT_SIZE } from "./fonts.js";
+import { COLOR_MAP } from "./reader-colors.js";
 
 const FONT_FACE_CSS = fontFaceCss(file => new URL(`../fonts/${file}`, import.meta.url).href);
 
 const ENGINE_URL = new URL("../../vendor/foliate-js/view.js", import.meta.url);
-const COLOR_MAP = {
-  core: "#ef7fa0",
-  agree: "#86cdb8",
-  question: "#e6a77a",
-  word: "#aa90d8",
-  quote: "#92bad3"
-};
-
 // Converts the "Text width" slider (in ch, roughly average-character-widths)
 // to a pixel cap. Shared by setLayout (which only narrows multi-column
 // spreads) and setStyles (which narrows the body itself, since single-column
@@ -155,6 +148,7 @@ function securePublicationMarkup(data, type) {
 export class ReaderEngineAdapter extends EventTarget {
   constructor(host) {
     super();
+    this.kind = "epub";
     this.host = host;
     this.view = null;
     this.book = null;

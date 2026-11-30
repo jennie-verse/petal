@@ -299,6 +299,7 @@ export async function exportBookMarkdown(book) {
           `- Definition: ${inlineMarkdown(record.definition)}`,
           `- Korean note: ${inlineMarkdown(record.koreanNote)}`,
           `- Chapter: ${inlineMarkdown(record.locator?.chapterLabel)}`,
+          ...(record.locator?.pageLabel ? [`- Page: ${inlineMarkdown(record.locator.pageLabel)}`] : []),
           "", blockId("v", record.id), ""
         );
       } else {
@@ -307,6 +308,7 @@ export async function exportBookMarkdown(book) {
           lines.push(...quoteLines(record.quote || record.locator.textQuote.exact));
         }
         if (record.note) lines.push(">", ...quoteLines(record.note));
+        if (record.locator?.pageLabel) lines.push(">", `> — p. ${inlineMarkdown(record.locator.pageLabel)}`);
         lines.push("", blockId(heading === "Bookmarks" ? "b" : "h", record.id), "");
       }
     }

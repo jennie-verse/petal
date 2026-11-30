@@ -51,7 +51,9 @@ export async function lookup(word) {
   let entry = await exact(normalized);
   let matched = normalized;
   if (!entry) {
-    for (const candidate of candidates(normalized)) {
+    // A word split across two lines of a PDF arrives with its hyphen.
+    const joined = normalized.includes("-") ? normalized.replaceAll("-", "") : "";
+    for (const candidate of [...(joined ? [joined, ...candidates(joined)] : []), ...candidates(normalized)]) {
       entry = await exact(candidate);
       if (entry) {
         matched = candidate;

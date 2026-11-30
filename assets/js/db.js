@@ -145,6 +145,13 @@ export async function remove(storeName, key) {
   await transactionDone(transaction);
 }
 
+// Books without `format` are EPUBs (every record made before PDF support).
+const pdfBookFields = metadata => metadata?.format === "pdf"
+  ? { format: "pdf", pageCount: metadata.pageCount, hasTextLayer: metadata.hasTextLayer }
+  : {};
+
+// The `epubBlob` field of publicationFiles holds the book file of either format;
+// the name is kept so existing libraries need no migration.
 export async function importPublication({ file, fileHash, metadata, coverBlob }) {
   const db = await openDatabase();
   const existingFile = await get("publicationFiles", fileHash);
@@ -153,11 +160,12 @@ export async function importPublication({ file, fileHash, metadata, coverBlob })
   const timestamp = now();
   const book = {
     id: uuid(),
-    title: metadata.title || file.name.replace(/\.epub$/i, ""),
+    title: metadata.title || file.name.replace(/\.(epub|pdf)$/i, ""),
     author: Array.isArray(metadata.author) ? metadata.author.join(", ") : metadata.author || "Unknown author",
     language: metadata.language || "en",
     identifier: metadata.identifier || null,
     coverBlob: coverBlob || null,
+    ...pdfBookFields(metadata),
     activeFileHash: fileHash,
     originalFileName: file.name,
     createdAt: timestamp,
@@ -185,7 +193,7 @@ export async function reconnectPublication({ bookId, file, fileHash, metadata, c
   const book = await get("books", bookId);
   if (!book || book.deletedAt) throw new Error("Book record not found.");
   const existing = await get("publicationFiles", fileHash);
-  if (existing && existing.bookId !== bookId) throw new Error("This EPUB is already connected to another library record.");
+  if (existing && existing.bookId !== bookId) throw new Error("This file is already connected to another library record.");
   const timestamp = now();
   const transaction = db.transaction(["books", "publicationFiles"], "readwrite");
   transaction.objectStore("publicationFiles").put({
@@ -201,6 +209,7 @@ export async function reconnectPublication({ bookId, file, fileHash, metadata, c
     title: book.title || metadata.title,
     author: book.author || metadata.author,
     coverBlob: book.coverBlob || coverBlob || null,
+    ...pdfBookFields(metadata),
     activeFileHash: fileHash,
     originalFileName: file.name,
     updatedAt: timestamp,
